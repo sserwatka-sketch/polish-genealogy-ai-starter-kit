@@ -1,0 +1,28 @@
+{
+  "mcpServers": {
+    "zrodla-cyfrowe": {
+      "url": "https://zrodlacyfrowe.pl/mcp"
+    },
+    "polish-archives": {
+      "command": "C:\\Genealogia_MCP\\venv\\Scripts\\polish-archives-mcp.exe",
+      "args": [],
+      "env": {
+        "POLISH_ARCHIVES_DOWNLOAD_DIR": "C:\\Genealogia_MCP\\swa_pobrane",
+        "POLISH_ARCHIVES_CACHE_DIR": "C:\\Genealogia_MCP\\cache_polish_archives",
+        "POLISH_ARCHIVES_CONTACT": "twoj_email@domena.pl"
+      }
+    },
+    "familysearch": {
+      "command": "C:\\Genealogia_MCP\\venv\\Scripts\\familysearch-mcp.exe",
+      "args": []
+    },
+    "genealogy": {
+      "command": "C:\\Genealogia_MCP\\venv\\Scripts\\genealogy-mcp.exe",
+      "args": [],
+      "env": {
+        "GENEALOGY_MCP_HOME": "C:\\Genealogia_MCP\\projekty",
+        "GENEALOGY_MCP_SITE_BUILD": "0"
+      }
+    }
+  }
+}

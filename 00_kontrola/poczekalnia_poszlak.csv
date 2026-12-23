@@ -1,0 +1,2 @@
+﻿ID_Poszlaki;Data_dodania;Baza_zrodlowa;Poziom_pewnosci;Typ_operacji;Imie;Nazwisko;Nazwisko_panienskie;Data_urodzenia;Data_smierci;Rodzice;Malzonek;Cmentarz;Zrodlo_szczegoly;Plik_skanu;Status_bramki;Powod_decyzji
+POSZ_001;2026-12-23;Geneteka PTG;P1;NOWA_OSOBA;Tomasz;Kowalski;;1862;;;;;PRZYKLAD: indeks chrztu, do potwierdzenia skanem;;OCZEKUJE;Przyklad - zamien lub usun ten wiersz przed startem

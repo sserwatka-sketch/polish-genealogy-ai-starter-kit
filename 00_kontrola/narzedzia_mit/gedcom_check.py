@@ -1,0 +1,831 @@
+#!/usr/bin/env python3
+"""Sanity-check a GEDCOM file before and after enrichment.
+
+Stdlib only. Works on GEDCOM 5.5, 5.5.1 and 7.0 line syntax.
+
+Reports:
+  - version, declared encoding, SHA-256, record counts by tag
+  - duplicate XREF definitions
+  - dangling cross-references and pointer target-type mismatches
+  - broken INDI<->FAM link reciprocity (HUSB/WIFE/CHIL vs FAMS/FAMC)
+  - reversed birth, death or burial dates for one individual (warnings only)
+  - GEDCOM 5.5.1 / 7.0 structural warnings (HEAD/TRLR, CONC/SNOTE, UTF-8 CONC splits, >255 chars, @ escaping, Julian date portability)
+  - individuals and families that no family or individual points to
+  - events (BIRT, CHR, DEAT, BURI, MARR, ...) and names without a SOUR citation
+  - possibly living people (recent birth, christening or baptism without affirmative death or burial)
+  - with --baseline OLD.ged: record changes or reasons to skip an unreliable comparison
+
+Exit code 1 for parse, structural integrity or case register errors. Warnings alone return 0.
+Exit code 2 for invalid arguments or an unreadable input or baseline.
+
+Usage:
+  python3 scripts/gedcom_check.py tree.ged
+  python3 scripts/gedcom_check.py tree.enriched.ged --baseline tree.ged --json
+"""
+from __future__ import annotations
+
+import argparse
+import codecs
+import csv
+import hashlib
+import json
+import re
+import sys
+from calendar import monthrange
+from collections import Counter, defaultdict
+from datetime import date
+from pathlib import Path
+
+ESTABLISHED_REL_STATUSES = {
+    "proven", "probable", "single-source", "corroborated", "strongly-corroborated",
+}
+
+LINE_RE = re.compile(r"^(\d+)\s+(?:(@[^@]+@)\s+)?([A-Za-z0-9_]+)(?:\s(.*))?$")
+POINTER_RE = re.compile(r"@(?!#)[^@\s]+@")
+EVENT_TAGS = {"BIRT", "CHR", "BAPM", "DEAT", "BURI", "CREM", "MARR", "DIV", "ADOP",
+              "IMMI", "EMIG", "NATU", "CENS", "RESI", "OCCU", "EVEN", "WILL", "PROB"}
+CITEABLE_TAGS = EVENT_TAGS | {"NAME"}
+RECORD_TAGS = {"INDI", "FAM", "SOUR", "REPO", "NOTE", "OBJE", "SNOTE", "SUBM"}
+POINTER_TARGETS = {
+    "FAMC": "FAM", "FAMS": "FAM",
+    "HUSB": "INDI", "WIFE": "INDI", "CHIL": "INDI", "ASSO": "INDI", "ALIA": "INDI",
+    "SUBM": "SUBM", "ANCI": "SUBM", "DESI": "SUBM", "SUBN": "SUBN",
+    "SOUR": "SOUR", "REPO": "REPO", "OBJE": "OBJE", "NOTE": "NOTE", "SNOTE": "SNOTE",
+}
+YEAR_RE = re.compile(r"(\d{4})")
+GREGORIAN_DATE_RE = re.compile(
+    r"(?:(?:@#DGREGORIAN@|GREGORIAN) )?(?:(?:([0-9]{1,2}) )?([A-Z]{3}) )?([0-9]{4})"
+)
+MONTHS = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()
+CONC_PREFIX_RE = re.compile(rb"[ \t]*\d+ CONC ")
+
+
+class Node:
+    __slots__ = ("level", "xref", "tag", "value", "children", "line_no")
+
+    def __init__(self, level, xref, tag, value, line_no):
+        self.level = level
+        self.xref = xref
+        self.tag = tag
+        self.value = value or ""
+        self.children = []
+        self.line_no = line_no
+
+    def find(self, tag):
+        return [c for c in self.children if c.tag == tag]
+
+    def first(self, tag):
+        for c in self.children:
+            if c.tag == tag:
+                return c
+        return None
+
+    def values(self, tag):
+        return [c.value.strip() for c in self.children if c.tag == tag and c.value.strip()]
+
+    def walk(self):
+        yield self
+        for c in self.children:
+            yield from c.walk()
+
+    def fingerprint(self):
+        parts = []
+        for n in self.walk():
+            parts.append(f"{n.level} {n.tag} {n.value}")
+        return "\n".join(parts)
+
+
+def _cut_utf8_tail(data: bytes) -> int:
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        decoder.decode(data)
+    except UnicodeDecodeError:
+        return 0
+    return len(decoder.getstate()[0])
+
+
+def _completes_utf8(tail: bytes, head: bytes) -> bool:
+    for size in range(1, 4):
+        try:
+            (tail + head[:size]).decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        return True
+    return False
+
+
+def recover_conc_utf8_splits(raw: bytes) -> tuple[bytes, list[int]]:
+    """Recover GEDCOM 5.5.1 CONC lines that split a multibyte UTF-8 character in memory."""
+    bom = codecs.BOM_UTF8 if raw.startswith(codecs.BOM_UTF8) else b""
+    body_bytes = raw[len(bom):]
+    lines = re.findall(rb"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$", body_bytes)
+    split_lines: list[int] = []
+    for idx in range(len(lines) - 1):
+        m = CONC_PREFIX_RE.match(lines[idx + 1])
+        if not m:
+            continue
+        body = lines[idx].rstrip(b"\r\n")
+        cut = _cut_utf8_tail(body)
+        tail_val = lines[idx + 1][m.end():]
+        if cut and _completes_utf8(body[-cut:], tail_val):
+            lines[idx] = body[:-cut] + lines[idx][len(body):]
+            lines[idx + 1] = m.group() + body[-cut:] + tail_val
+            split_lines.append(idx + 2)
+    return bom + b"".join(lines), split_lines
+
+
+def detect_conc_utf8_splits(raw: bytes) -> list[int]:
+    """Detect GEDCOM 5.5.1 CONC lines that split a multibyte UTF-8 character."""
+    _, split_lines = recover_conc_utf8_splits(raw)
+    return split_lines
+
+
+def read_text(path: Path) -> tuple[str, str, bytes, list[int]]:
+    raw = path.read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        recovered, splits = recover_conc_utf8_splits(raw)
+        try:
+            return recovered[3:].decode("utf-8"), "utf-8-bom", raw, splits
+        except UnicodeDecodeError:
+            return raw[3:].decode("utf-8", errors="replace"), "utf-8-bom (invalid bytes)", raw, splits
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16"), "utf-16", raw, []
+    try:
+        return raw.decode("utf-8"), "utf-8", raw, []
+    except UnicodeDecodeError:
+        recovered, splits = recover_conc_utf8_splits(raw)
+        if splits:
+            try:
+                return recovered.decode("utf-8"), "utf-8 (CONC-split recovered in memory)", raw, splits
+            except UnicodeDecodeError:
+                pass
+        return raw.decode("latin-1"), "latin-1 (fallback; check HEAD.CHAR)", raw, splits
+
+
+def parse(text: str) -> tuple[list[Node], list[str], list[str]]:
+    roots: list[Node] = []
+    stack: list[Node] = []
+    problems: list[str] = []
+    indent_warnings: list[str] = []
+    for i, raw_line in enumerate(text.splitlines(), 1):
+        line = raw_line.rstrip("\r")
+        if not line.strip():
+            continue
+        if line != line.lstrip(" \t"):
+            indent_warnings.append(f"line {i}: leading whitespace before level number")
+            line = line.lstrip(" \t")
+        m = LINE_RE.match(line)
+        if not m:
+            problems.append(f"line {i}: unparseable GEDCOM line")
+            continue
+        level = int(m.group(1))
+        node = Node(level, m.group(2), m.group(3).upper(), m.group(4), i)
+        if level == 0:
+            if node.xref and re.search(r"\s", node.xref):
+                problems.append(f"line {i}: whitespace in record XREF")
+            roots.append(node)
+            stack = [node]
+            continue
+        while stack and stack[-1].level >= level:
+            stack.pop()
+        if not stack:
+            problems.append(f"line {i}: level {level} without parent")
+            continue
+        if stack[-1].level != level - 1:
+            problems.append(f"line {i}: level jumps from {stack[-1].level} to {level}")
+        stack[-1].children.append(node)
+        stack.append(node)
+    if not roots and not problems:
+        problems.append("line 1: empty GEDCOM file")
+    return roots, problems, indent_warnings
+
+
+def flatten_conc(node: Node) -> str:
+    value = node.value
+    for c in node.children:
+        if c.tag == "CONC":
+            value += c.value
+        elif c.tag == "CONT":
+            value += "\n" + c.value
+    return value
+
+
+def name_of(indi: Node) -> str:
+    n = indi.first("NAME")
+    return n.value.replace("/", "").strip() if n else "(no name)"
+
+
+def _record_label(record: Node) -> str:
+    return record.xref or f"{record.tag} line {record.line_no}"
+
+
+def _affirms_death(event: Node) -> bool:
+    marker = event.value.strip().upper()
+    if marker:
+        return marker == "Y"
+    return any(child.tag in {"DATE", "PLAC", "ADDR", "AGE", "CAUS"} and child.value.strip()
+               for child in event.children)
+
+
+def _privacy_notice(person: Node, cutoff: tuple[int, int, int]) -> str | None:
+    deaths = person.find("DEAT")
+    endings = deaths + person.find("BURI")
+    markers = {event.value.strip().upper(): event.line_no for event in deaths}
+    conflict = "Y" in markers and "N" in markers
+    if not conflict and any(_affirms_death(event) for event in endings):
+        return None
+    for tag in ("BIRT", "CHR", "BAPM"):
+        events = person.find(tag)
+        for event in events:
+            dates = event.find("DATE")
+            for when in dates:
+                value = " ".join(when.value.upper().split())
+                open_end = value.startswith("AFT ") or (value.startswith("FROM ") and " TO " not in value)
+                year = max((int(y) for y in YEAR_RE.findall(value)), default=None)
+                if not open_end and (year is None or year < cutoff[0]):
+                    continue
+                bounds = _event_bounds(person, tag)
+                if bounds and year == cutoff[0] and (bounds[1].month, bounds[1].day) < cutoff[1:]:
+                    continue
+                label = person.xref or person.tag
+                if conflict:
+                    return (f"line {markers['N']}: {label} DEAT N conflicts with DEAT Y "
+                            f"on line {markers['Y']}. Review privacy.")
+                if endings:
+                    end = endings[0]
+                    reason = "N" if end.value.strip().upper() == "N" else "lacks confirmation"
+                    return f"line {end.line_no}: {label} {end.tag} {reason}. Review privacy."
+                if tag == "BIRT" and bounds and not when.children and year != cutoff[0]:
+                    return f"{label} {name_of(person)} b. {bounds[0].year}"
+                reason = "has no upper bound" if open_end else "may fall within the privacy window"
+                return f"line {when.line_no}: {label} {tag} date {reason}. Review privacy."
+    return None
+
+
+def _event_bounds(person: Node, tag: str) -> tuple[date, date, int] | None:
+    """Return the earliest day, latest day and line of one unqualified DATE."""
+    events = person.find(tag)
+    if len(events) != 1 or events[0].level != 1 or events[0].value.strip() not in ("", "Y"):
+        return None
+    dates = events[0].find("DATE")
+    if len(dates) != 1 or dates[0].level != 2 or any(c.tag != "TIME" for c in dates[0].children):
+        return None
+    match = GREGORIAN_DATE_RE.fullmatch(dates[0].value.strip().upper())
+    if not match:
+        return None
+    day, month, year_text = match.groups()
+    year = int(year_text)
+    try:
+        number = MONTHS.index(month) + 1 if month else None
+        earliest = date(year, number or 1, int(day or 1))
+        latest = earliest if day else date(year, number or 12, monthrange(year, number or 12)[1])
+    except ValueError:
+        return None
+    return earliest, latest, dates[0].line_no
+
+
+def _chronology_warnings(person: Node) -> list[str]:
+    bounds = {tag: _event_bounds(person, tag) for tag in ("BIRT", "DEAT", "BURI", "BAPM", "CHR")}
+    warnings = []
+    for first, second, issue in (
+        ("BIRT", "DEAT", "death before birth"),
+        ("DEAT", "BURI", "burial before death"),
+        ("BIRT", "BURI", "burial before birth"),
+        ("BIRT", "BAPM", "baptism before birth"),
+        ("BIRT", "CHR", "christening before birth"),
+    ):
+        earlier, later = bounds[first], bounds[second]
+        if earlier and later and later[1] < earlier[0]:
+            warnings.append(
+                f"{_record_label(person)}: {issue} ({second} line {later[2]}, {first} line {earlier[2]})"
+            )
+    return warnings
+
+
+def _is_unasserted_famc(link: Node) -> bool:
+    stat = link.first("STAT")
+    return bool(stat and stat.value.strip().upper() in {"CHALLENGED", "DISPROVEN"})
+
+
+def _is_gedcom7(version: str | None) -> bool:
+    return bool(version and re.fullmatch(r"7(?:\.\d+)*", version.strip()))
+
+
+def _has_source(source: Node, by_xref: dict[str, Node], is_v7: bool, duplicate_ids: set[str]) -> bool:
+    value = flatten_conc(source).strip()
+    if not value or (is_v7 and value == "@VOID@"):
+        return any(flatten_conc(page).strip() for page in source.find("PAGE"))
+    if value.startswith("@") and value.endswith("@") and not value.startswith("@@"):
+        target = by_xref.get(value)
+        return target is not None and target.tag == "SOUR" and value not in duplicate_ids
+    return True
+
+
+def analyze(path: Path, privacy_years: int) -> dict:
+    if privacy_years <= 0:
+        raise ValueError("The privacy window must be positive.")
+    text, encoding, raw, conc_utf8_splits = read_text(path)
+    roots, problems, indent_warnings = parse(text)
+    counts = Counter(r.tag for r in roots)
+
+    # Duplicate XREFs
+    by_xref: dict[str, Node] = {}
+    duplicate_xrefs: list[str] = []
+    duplicate_ids: set[str] = set()
+    for r in roots:
+        if r.xref:
+            if r.xref in by_xref:
+                duplicate_ids.add(r.xref)
+                duplicate_xrefs.append(
+                    f"line {r.line_no}: duplicate XREF {r.xref} (first defined at line {by_xref[r.xref].line_no})"
+                )
+            else:
+                by_xref[r.xref] = r
+
+    head = next((r for r in roots if r.tag == "HEAD"), None)
+    version = declared_char = None
+    if head:
+        gedc = head.first("GEDC")
+        if gedc and gedc.first("VERS"):
+            version = gedc.first("VERS").value.strip()
+        if head.first("CHAR"):
+            declared_char = head.first("CHAR").value.strip()
+    is_v7 = _is_gedcom7(version)
+    is_551 = bool(version and version.startswith("5.5"))
+    format_warnings: list[str] = list(indent_warnings)
+
+    # Dangling pointers and target-type mismatches
+    dangling: list[str] = []
+    type_mismatches: list[str] = []
+    pointed_to: Counter[str] = Counter()
+    for r in roots:
+        if is_v7 and r.xref == "@VOID@":
+            problems.append(f"line {r.line_no}: GEDCOM 7 reserves @VOID@ for null pointers")
+        if r.tag in {"INDI", "FAM"} and not r.xref:
+            issue = f"line {r.line_no}: {r.tag} has no XREF"
+            if is_551:
+                problems.append(issue)
+            else:
+                format_warnings.append(f"{issue}. Link comparison unavailable.")
+        for n in r.walk():
+            if n.level == 0:
+                continue
+            v = n.value.strip()
+            is_ptr = POINTER_RE.fullmatch(v)
+            if n.level == 1 and (
+                (r.tag == "INDI" and n.tag in {"FAMC", "FAMS"})
+                or (r.tag == "FAM" and n.tag in {"HUSB", "WIFE", "CHIL"})
+            ) and not is_ptr:
+                problems.append(f"line {n.line_no}: {r.tag} {n.tag} needs a pointer such as @ID@")
+                continue
+            if is_ptr:
+                if is_v7 and v == "@VOID@":
+                    continue
+                pointed_to[v] += 1
+                target = by_xref.get(v)
+                if target is None:
+                    dangling.append(f"line {n.line_no}: {r.tag} {r.xref} {n.tag} -> {v} (undefined)")
+                else:
+                    expected = POINTER_TARGETS.get(n.tag)
+                    if is_v7 and n.tag == "NOTE":
+                        expected = None
+                    if expected and target.tag != expected:
+                        type_mismatches.append(
+                            f"line {n.line_no}: {r.tag} {r.xref} {n.tag} -> {v} is {target.tag}, expected {expected}"
+                        )
+
+    # INDI <-> FAM link reciprocity
+    reciprocity: list[str] = []
+    for r in roots:
+        if r.tag == "FAM":
+            roles_by_person: dict[str, Node] = {}
+            spouse_roles: dict[str, Node] = {}
+            for link in r.children:
+                role = link.tag
+                if role not in {"HUSB", "WIFE", "CHIL"}:
+                    continue
+                person_xref = link.value.strip()
+                target = by_xref.get(person_xref)
+                if target is None or target.tag != "INDI" or (is_v7 and person_xref == "@VOID@"):
+                    continue
+                prior = roles_by_person.setdefault(person_xref, link)
+                if prior.tag != role:
+                    reciprocity.append(
+                        f"{r.xref or 'FAM'}: {person_xref} has conflicting roles "
+                        f"{prior.tag} (line {prior.line_no}) and {role} (line {link.line_no})"
+                    )
+                elif role == "CHIL" and prior is not link:
+                    reciprocity.append(
+                        f"{_record_label(r)}: repeated CHIL {person_xref} (lines {prior.line_no} and {link.line_no})"
+                    )
+                if role in {"HUSB", "WIFE"}:
+                    first = spouse_roles.setdefault(role, link)
+                    if first.value.strip() != person_xref:
+                        reciprocity.append(
+                            f"{_record_label(r)}: conflicting {role} links to {first.value.strip()} "
+                            f"(line {first.line_no}) and {person_xref} (line {link.line_no})"
+                        )
+                back = "FAMC" if role == "CHIL" else "FAMS"
+                if r.xref and r.xref not in target.values(back):
+                    reciprocity.append(
+                        f"{r.xref} {role} {person_xref}: {person_xref} is missing {back} {r.xref}"
+                    )
+        elif r.tag == "INDI" and r.xref:
+            for back, roles in (("FAMS", ("HUSB", "WIFE")), ("FAMC", ("CHIL",))):
+                for link in r.find(back):
+                    if back == "FAMC" and _is_unasserted_famc(link):
+                        continue
+                    fam_xref = link.value.strip()
+                    target = by_xref.get(fam_xref)
+                    if target is not None and target.tag == "FAM":
+                        if not any(r.xref in target.values(role) for role in roles):
+                            reciprocity.append(
+                                f"{r.xref} {back} {fam_xref}: {fam_xref} is missing {r.xref} as {'/'.join(roles)}"
+                            )
+
+    # GEDCOM 5.5.1 / 7.0 structural format warnings (non-fatal)
+    if roots:
+        if roots[0].tag != "HEAD":
+            format_warnings.append(f"line {roots[0].line_no}: first record should be HEAD")
+        if roots[-1].tag != "TRLR":
+            format_warnings.append(f"line {roots[-1].line_no}: last record should be TRLR")
+        for req_tag in ("HEAD", "TRLR"):
+            if counts[req_tag] != 1:
+                format_warnings.append(f"expected exactly 1 {req_tag} record, found {counts[req_tag]}")
+        for r in roots:
+            if r.tag in ("HEAD", "TRLR") and (r.xref or r.value.strip()):
+                format_warnings.append(f"line {r.line_no}: {r.tag} must not have an XREF or value")
+            if r.tag == "TRLR" and r.children:
+                format_warnings.append(f"line {r.line_no}: TRLR must not have child records")
+    if text and not text.endswith(("\n", "\r")):
+        format_warnings.append("file is missing a trailing newline after 0 TRLR")
+    for split_line in conc_utf8_splits:
+        format_warnings.append(
+            f"line {split_line}: CONC splits a multibyte UTF-8 character across lines"
+        )
+    raw_lines = text.splitlines()
+    julian_count = 0
+    for r in roots:
+        for n in r.walk():
+            val = n.value
+            is_ptr = POINTER_RE.fullmatch(val.strip())
+            if n.tag == "DATE" and "@#DJULIAN@" in val.upper():
+                julian_count += 1
+            if n.tag == "DATE" and all(c.tag == "TIME" for c in n.children):
+                match = GREGORIAN_DATE_RE.fullmatch(val.strip().upper())
+                if match and match[1] and match[2] in MONTHS:
+                    try:
+                        date(int(match[3]), MONTHS.index(match[2]) + 1, int(match[1]))
+                    except ValueError:
+                        format_warnings.append(f"line {n.line_no}: invalid Gregorian DATE")
+            if is_v7:
+                if n.tag == "CONC":
+                    format_warnings.append(f"line {n.line_no}: CONC is removed in GEDCOM 7")
+                if n.tag == "NOTE" and (n.level == 0 or is_ptr):
+                    format_warnings.append(f"line {n.line_no}: GEDCOM 7 uses SNOTE for shared notes, not NOTE")
+                if val.startswith("@") and not is_ptr and not val.startswith("@@"):
+                    format_warnings.append(f"line {n.line_no}: GEDCOM 7 requires doubling a leading '@' ('@@')")
+            elif is_551:
+                if n.tag == "SNOTE":
+                    format_warnings.append(f"line {n.line_no}: SNOTE is a GEDCOM 7 tag, not valid in 5.5.1")
+                if not is_ptr and "@" in re.sub(r"@@|@#[^@]*@", "", val):
+                    format_warnings.append(f"line {n.line_no}: single '@' in text should be escaped as '@@' in 5.5.1")
+                if n.tag == "CONC" and n.line_no >= 2:
+                    prev_text = raw_lines[n.line_no - 2] if n.line_no - 2 < len(raw_lines) else ""
+                    if val.startswith(" ") or prev_text.endswith(" "):
+                        format_warnings.append(
+                            f"line {n.line_no}: CONC breaks on whitespace (some importers strip boundary spaces)"
+                        )
+    if is_551:
+        for idx, raw_line in enumerate(raw_lines, 1):
+            if len(raw_line) > 255:
+                format_warnings.append(f"line {idx}: {len(raw_line)} chars exceeds GEDCOM 5.5.1 255-char limit")
+    if julian_count:
+        format_warnings.append(
+            f"{julian_count} event(s) use @#DJULIAN@ dates; valid in GEDCOM 5.5.1, but verify destination importer support (some web importers drop them silently)"
+        )
+
+    chronology_warnings = []
+    for r in roots:
+        if r.tag == "INDI" and r.xref not in duplicate_ids:
+            chronology_warnings.extend(_chronology_warnings(r))
+
+    # Unlinked individuals/families
+    def has_link(record: Node, roles: tuple[str, ...]) -> bool:
+        return any(c.tag in roles and not (is_v7 and c.value.strip() == "@VOID@") for c in record.children)
+
+    unlinked_indi = [f"{_record_label(r)} {name_of(r)}" for r in roots
+                     if r.tag == "INDI" and not has_link(r, ("FAMS", "FAMC"))]
+    unlinked_fam = [_record_label(r) for r in roots
+                    if r.tag == "FAM" and not has_link(r, ("HUSB", "WIFE", "CHIL"))]
+
+    # Uncited assertions
+    uncited = []
+    for r in roots:
+        if r.tag not in {"INDI", "FAM"}:
+            continue
+        for n in r.children:
+            if n.tag not in CITEABLE_TAGS:
+                continue
+            sources = n.find("SOUR")
+            if not sources:
+                label = _record_label(r)
+                if r.tag == "INDI":
+                    label += f" {name_of(r)}"
+                detail = n.first("DATE").value if n.first("DATE") else n.value
+                uncited.append(f"{label}: {n.tag} {detail}".rstrip())
+            elif not any(_has_source(source, by_xref, is_v7, duplicate_ids) for source in sources):
+                uncited.append(f"line {n.line_no}: {_record_label(r)} {n.tag} without a usable SOUR")
+
+    # Possibly living
+    today = date.today()
+    cutoff = (today.year - privacy_years, today.month, today.day)
+    living = [notice for r in roots if r.tag == "INDI" and (notice := _privacy_notice(r, cutoff))]
+
+    return {
+        "file": str(path),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "encoding_detected": encoding,
+        "head_char": declared_char,
+        "gedcom_version": version,
+        "records": dict(sorted(counts.items())),
+        "parse_problems": problems,
+        "duplicate_xrefs": duplicate_xrefs,
+        "dangling_references": dangling,
+        "pointer_type_mismatches": type_mismatches,
+        "reciprocity_issues": reciprocity,
+        "format_warnings": format_warnings,
+        "chronology_warnings": chronology_warnings,
+        "unlinked_individuals": unlinked_indi,
+        "empty_families": unlinked_fam,
+        "uncited_assertions": uncited,
+        "possibly_living": living,
+        "_roots": roots,
+    }
+
+
+def check_case_registers(roots: list[Node], case_dir: Path) -> tuple[list[str], list[str]]:
+    """Cross-check exported INDI/FAM records against person-register.csv and relationship-register.csv."""
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    def _load(name: str, req: set[str], id_key: str) -> list[dict[str, str]]:
+        p = case_dir / name
+        if not p.is_file():
+            errors.append(f"Missing {name} in {case_dir}")
+            return []
+        try:
+            with p.open("r", encoding="utf-8-sig", newline="") as handle:
+                reader = csv.DictReader(handle, strict=True)
+                headers = [field.strip() for field in reader.fieldnames or []]
+                if len(headers) != len(set(headers)):
+                    errors.append(f"{name}: line 1 has duplicate column names")
+                    return []
+                if not reader.fieldnames or not req.issubset(set(reader.fieldnames)):
+                    errors.append(f"{name}: missing required columns {sorted(req - set(reader.fieldnames or []))}")
+                    return []
+                id_fields = [field for field in reader.fieldnames if field in req and field.endswith("_id")]
+                rows: list[dict[str, str]] = []
+                for r in reader:
+                    if None in r or any(v is None for v in r.values()):
+                        errors.append(f"{name}: line {reader.line_num} has mismatched column count")
+                        continue
+                    row = {k: v.strip() for k, v in r.items()}
+                    if not row[id_key]:
+                        errors.append(f"{name}: line {reader.line_num} has a blank {id_key}")
+                        continue
+                    bad_key = next((key for key in id_fields if "," in row[key] or ";" in row[key]), None)
+                    if bad_key:
+                        errors.append(f"{name}: line {reader.line_num} has a list separator in {bad_key}")
+                        continue
+                    rows.append(row)
+                dups = sorted(k for k, c in Counter(r[id_key] for r in rows).items() if c > 1)
+                if dups:
+                    errors.append(f"{name}: duplicate {id_key}: {', '.join(dups)}")
+                return rows
+        except (OSError, UnicodeError, csv.Error) as exc:
+            errors.append(f"{name}: read error: {exc}")
+            return []
+
+    person_rows = _load("person-register.csv", {"person_id"}, "person_id")
+    rel_rows = _load(
+        "relationship-register.csv",
+        {"relationship_id", "person_a_id", "relationship_type", "person_b_id", "status"},
+        "relationship_id",
+    )
+    if errors:
+        return errors, warnings
+
+    people = {r["person_id"]: r for r in person_rows if r.get("person_id")}
+    indi_by_xref = {r.xref: r for r in roots if r.tag == "INDI" and r.xref}
+    person_of: dict[str, str] = {}
+    in_tree: set[str] = set()
+    unmatched: list[str] = []
+    for r in roots:
+        if r.tag != "INDI" or not r.xref:
+            continue
+        ids = sorted({val for val in r.values("REFN") if val in people})
+        if len(ids) > 1:
+            errors.append(f"{r.xref}: multiple REFN values map to different person_ids: {', '.join(ids)}")
+            continue
+        if not ids:
+            unmatched.append(r.xref)
+            continue
+        if ids[0] in in_tree:
+            errors.append(f"{r.xref}: person_id {ids[0]} is already mapped to another INDI")
+        in_tree.add(ids[0])
+        person_of[r.xref] = ids[0]
+
+    if not person_of:
+        warnings.append("No INDI has a REFN matching person_id in person-register.csv; register cross-check skipped")
+        return errors, warnings
+    if unmatched:
+        warnings.append(f"INDI without matching REFN person_id (unchecked): {', '.join(unmatched[:20])}")
+
+    parent_rows = defaultdict(list)
+    spouse_rows = defaultdict(list)
+    expected_parents = []
+    for row in rel_rows:
+        kind = row["relationship_type"].casefold()
+        edge = (row["person_a_id"], row["person_b_id"])
+        if kind == "parent-of":
+            parent_rows[edge].append(row)
+            if row["status"].casefold() in ESTABLISHED_REL_STATUSES and edge[0] in in_tree and edge[1] in in_tree:
+                expected_parents.append((edge, row))
+        elif kind in {"spouse-of", "spouse"}:
+            spouse_rows[frozenset(edge)].append(row)
+
+    def check_grades(label: str, matches: list[dict[str, str]]) -> None:
+        grades = {row["status"].casefold() for row in matches}
+        if grades.isdisjoint(ESTABLISHED_REL_STATUSES):
+            statuses = ", ".join(sorted({row["status"] for row in matches}))
+            errors.append(f"{label} has unestablished status ({statuses}) in register")
+        elif grades.intersection({"disproven", "contradicted"}):
+            details = ", ".join(f"{row['relationship_id']} {row['status']}" for row in matches)
+            errors.append(f"{label} has conflicting grades ({details}). Review the register before export.")
+
+    exported_parent_edges: set[tuple[str, str]] = set()
+    for r in roots:
+        if r.tag != "FAM":
+            continue
+        parents = [person_of[x] for x in r.values("HUSB") + r.values("WIFE") if x in person_of]
+        if len(parents) == 2:
+            matches = spouse_rows.get(frozenset(parents))
+            if not matches:
+                warnings.append(f"{r.xref}: couple {parents[0]} & {parents[1]} has no spouse-of/spouse row in relationship-register.csv")
+            else:
+                check_grades(f"{r.xref}: couple {parents[0]} & {parents[1]}", matches)
+        for child_xref in r.values("CHIL"):
+            if child_xref not in person_of:
+                continue
+            child_node = indi_by_xref[child_xref]
+            links = [lk for lk in child_node.find("FAMC") if lk.value.strip() == r.xref]
+            is_adop = any(ev.tag == "ADOP" and r.xref in ev.values("FAMC") for ev in child_node.children)
+            non_birth_pedi = any(
+                (p.value or "").strip().casefold() != "birth"
+                for lk in links for p in lk.find("PEDI")
+            )
+            if is_adop or non_birth_pedi or any(_is_unasserted_famc(lk) for lk in links):
+                warnings.append(
+                    f"{r.xref} CHIL {child_xref}: non-birth PEDI, ADOP, or challenged FAMC.STAT; skipped automatic parent-edge check"
+                )
+                exported_parent_edges.update((p, person_of[child_xref]) for p in parents)
+                continue
+            for p_id in parents:
+                edge = (p_id, person_of[child_xref])
+                exported_parent_edges.add(edge)
+                matches = parent_rows.get(edge)
+                if not matches:
+                    errors.append(f"{r.xref}: {p_id} parent-of {person_of[child_xref]} is missing from relationship-register.csv")
+                else:
+                    check_grades(f"{r.xref}: {p_id} parent-of {person_of[child_xref]}", matches)
+
+    for edge, row in expected_parents:
+        if edge not in exported_parent_edges:
+            warnings.append(
+                f"{row['relationship_id']}: established {edge[0]} parent-of {edge[1]} ({row['status']}) is omitted from GEDCOM"
+            )
+    for xref, pid in person_of.items():
+        lstat = people[pid].get("living_status", "")
+        if lstat.casefold() != "deceased":
+            warnings.append(
+                f"{xref} ({pid}): living_status is {lstat or '(blank)'!r}; review privacy redaction before sharing"
+            )
+    return errors, warnings
+
+
+def diff(old: dict, new: dict) -> dict:
+    reasons = []
+    for side, report in (("baseline", old), ("current", new)):
+        for key, issue in (("parse_problems", "parse errors"), ("duplicate_xrefs", "duplicate XREFs")):
+            if report[key]:
+                first_line = report[key][0].split(":", 1)[0]
+                reasons.append(f"{side} {first_line}: {issue}")
+    if reasons:
+        return {"skipped": reasons}
+    o = {r.xref: r for r in old["_roots"] if r.xref}
+    n = {r.xref: r for r in new["_roots"] if r.xref}
+    added = sorted(set(n) - set(o))
+    removed = sorted(set(o) - set(n))
+    changed = sorted(x for x in set(o) & set(n) if o[x].fingerprint() != n[x].fingerprint())
+    return {
+        "added": [f"{x} {n[x].tag} {name_of(n[x]) if n[x].tag == 'INDI' else ''}".strip() for x in added],
+        "removed": [f"{x} {o[x].tag} {name_of(o[x]) if o[x].tag == 'INDI' else ''}".strip() for x in removed],
+        "changed": [f"{x} {n[x].tag} {name_of(n[x]) if n[x].tag == 'INDI' else ''}".strip() for x in changed],
+        "new_uncited": sorted(set(new["uncited_assertions"]) - set(old["uncited_assertions"])),
+        "new_dangling": sorted(set(new["dangling_references"]) - set(old["dangling_references"])),
+        "new_duplicate_xrefs": sorted(set(new["duplicate_xrefs"]) - set(old["duplicate_xrefs"])),
+        "new_pointer_type_mismatches": sorted(set(new["pointer_type_mismatches"]) - set(old["pointer_type_mismatches"])),
+        "new_reciprocity_issues": sorted(set(new["reciprocity_issues"]) - set(old["reciprocity_issues"])),
+    }
+
+
+def print_report(rep: dict, d: dict | None) -> None:
+    print(f"File: {rep['file']}")
+    print(f"SHA-256: {rep['sha256']}")
+    print(f"GEDCOM version: {rep['gedcom_version'] or 'unknown'}; HEAD.CHAR: {rep['head_char'] or 'none'}; "
+          f"bytes decoded as {rep['encoding_detected']}")
+    print("Records: " + ", ".join(f"{k}={v}" for k, v in rep["records"].items()))
+
+    def section(title, items, limit=40):
+        print(f"\n{title}: {len(items)}")
+        for it in items[:limit]:
+            print(f"  - {it}")
+        if len(items) > limit:
+            print(f"  ... {len(items) - limit} more")
+
+    section("Parse problems", rep["parse_problems"])
+    section("Duplicate XREFs", rep["duplicate_xrefs"])
+    section("Dangling references", rep["dangling_references"])
+    section("Pointer target-type mismatches", rep["pointer_type_mismatches"])
+    section("Link reciprocity issues", rep["reciprocity_issues"])
+    section("Format warnings", rep["format_warnings"])
+    section("Chronology warnings", rep["chronology_warnings"])
+    section("Individuals with no family link", rep["unlinked_individuals"])
+    section("Families with no members", rep["empty_families"])
+    section("Assertions without SOUR citation", rep["uncited_assertions"])
+    section("Possibly living (recent birth, christening or baptism)", rep["possibly_living"])
+    if "register_errors" in rep:
+        section("Case register cross-check errors", rep["register_errors"])
+        section("Case register cross-check warnings", rep["register_warnings"])
+    if d:
+        if "skipped" in d:
+            section("Comparison skipped", d["skipped"])
+            return
+        print("\n== Diff vs baseline ==")
+        section("Added records", d["added"])
+        section("Removed records", d["removed"])
+        section("Changed records", d["changed"])
+        section("New uncited assertions", d["new_uncited"])
+        section("New dangling references", d["new_dangling"])
+        section("New duplicate XREFs", d["new_duplicate_xrefs"])
+        section("New pointer target-type mismatches", d["new_pointer_type_mismatches"])
+        section("New reciprocity issues", d["new_reciprocity_issues"])
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("gedcom", type=Path)
+    ap.add_argument("--baseline", type=Path, help="earlier version of the same file for a semantic diff")
+    ap.add_argument("--case-dir", type=Path, help="optional case directory to cross-check REFN person_ids and relationship-register.csv")
+    ap.add_argument("--privacy-years", type=int, default=100,
+                    help="positive review window for births, christenings and baptisms (default 100 years)")
+    ap.add_argument("--json", action="store_true", help="machine-readable output")
+    args = ap.parse_args(argv)
+    if args.privacy_years <= 0:
+        ap.error("--privacy-years must be positive")
+
+    role = "input"
+    try:
+        rep = analyze(args.gedcom, args.privacy_years)
+        role = "baseline"
+        d = diff(analyze(args.baseline, args.privacy_years), rep) if args.baseline else None
+    except OSError as exc:
+        print(f"Cannot read GEDCOM {role}: {exc}", file=sys.stderr)
+        return 2
+    if args.case_dir:
+        reg_errors, reg_warnings = check_case_registers(rep["_roots"], args.case_dir.expanduser().resolve())
+        rep["register_errors"] = reg_errors
+        rep["register_warnings"] = reg_warnings
+
+    if args.json:
+        out = {k: v for k, v in rep.items() if not k.startswith("_")}
+        if d:
+            out["diff"] = d
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+    else:
+        print_report(rep, d)
+    has_errors = bool(
+        rep["parse_problems"]
+        or rep["dangling_references"]
+        or rep["duplicate_xrefs"]
+        or rep["pointer_type_mismatches"]
+        or rep["reciprocity_issues"]
+        or rep.get("register_errors")
+        or (d and "skipped" in d)
+    )
+    return 1 if has_errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

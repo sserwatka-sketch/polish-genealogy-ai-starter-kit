@@ -1,0 +1,33 @@
+﻿ID_Bazy;Nazwa_bazy;Kategoria;URL;Region_zasieg;Sposob_dostepu;Skrypt_lub_MCP;Koszt;Priorytet;Uwagi
+B01;Geneteka PTG;METRYKI_INDEKSY;https://geneteka.genealodzy.pl;Cala Polska;MCP_I_PRZEGLADARKA;MCP polish-archives (geneteka_coverage, geneteka_search);Darmowe;KRYTYCZNY;Podstawowa baza indeksow U/M/Z - zawsze sprawdz pokrycie rocznikow i dociagnij skan (P1->P2)
+B02;Skanoteka / Metryki PTG;METRYKI_SKANY;https://skanoteka.genealodzy.pl;Cala Polska;CLI_I_PRZEGLADARKA;00_kontrola/pobierz_skanoteka.py;Darmowe;KRYTYCZNY;Oryginalne skany metryk w pelnej jakosci (poziom P2/P3)
+B03;SzukajwArchiwach.gov.pl;METRYKI_SKANY;https://www.szukajwarchiwach.gov.pl;Cala Polska (AP);PRZEGLADARKA_I_MCP;MCP polish-archives (swa_scan po podaniu sygnatury);Darmowe;KRYTYCZNY;Skany z Archiwow Panstwowych, akta notarialne, hipoteczne i spisy
+B04;FamilySearch;METRYKI_SKANY;https://www.familysearch.org;Swiat / Polska;MCP_I_PRZEGLADARKA;MCP familysearch (search_places_at_date, katalog);Darmowe;WYSOKI;Mikrofilmy metryk i indeksy, czesto zawiera roczniki niedostepne w kraju
+B05;Lubgens (Lubelskie Korzenie);METRYKI_INDEKSY;https://regestry.lubgens.eu;Lubelszczyzna;PRZEGLADARKA_RECZNIE;Brak;Darmowe;SREDNI;Kluczowa baza metrykalna dla wojewodztwa lubelskiego
+B06;BaSIA (System Indeksacji Archiwalnej);METRYKI_SKANY;https://www.basia.famula.pl;Wielkopolska / Kujawy / Lodzkie;MCP_I_PRZEGLADARKA;MCP polish-archives (basia_search);Darmowe;SREDNI;Indeksy powiazane z sygnaturami archiwalnymi (silna Wielkopolska)
+B07;Poznan Project;METRYKI_INDEKSY;https://poznan-project.psnc.pl;Wielkopolska (1800-1899);MCP_I_PRZEGLADARKA;MCP polish-archives (poznan_search);Darmowe;SREDNI;Indeksy malzenstw Wielkopolski 1800-1899
+B08;Katalog Zasobow Metrykalnych PTG;MAPA_PARAFII;https://parafie.genealodzy.pl;Cala Polska;PRZEGLADARKA_RECZNIE;Brak;Darmowe;SREDNI;Ustalanie przynaleznosci malych wsi do parafii
+B09;Grobonet;CMENTARZE;https://grobonet.com;Cala Polska;PRZEGLADARKA_RECZNIE;Brak;Darmowe;WYSOKI;Wyszukiwarka grobow i dat zgonow XX-XXI w.
+B10;Mogily.pl;CMENTARZE;https://mogily.pl;Cala Polska;PRZEGLADARKA_RECZNIE;Brak;Darmowe;WYSOKI;Zdjecia nagrobkow i dokladne daty dzienne
+B11;Ecmentarze;CMENTARZE;https://ecmentarze.pl;Cala Polska;PRZEGLADARKA_RECZNIE;Brak;Darmowe;SREDNI;Uzupelniajaca baza cmentarna
+B12;BillionGraves / Find a Grave;CMENTARZE;https://billiongraves.com;Swiat / Polska / Emigracja;PRZEGLADARKA_RECZNIE;Brak;Darmowe/Freemium;SREDNI;Cmentarze w Polsce i groby emigracji (USA/UK)
+B13;Inwentarz Archiwalny IPN;WOJSKO_I_IPN;https://inwentarz.ipn.gov.pl;Cala Polska;PRZEGLADARKA_RECZNIE;Brak;Darmowe;WYSOKI;Teczki osobowe, AK/BCh/AL, sledztwa UB/SB, ankiety paszportowe
+B14;Straty.pl (Program Straty Osobowe);WOJSKO_I_IPN;https://straty.pl;Cala Polska / II WS;PRZEGLADARKA_RECZNIE;Brak;Darmowe;WYSOKI;Ofiary represji niemieckich, roboty przymusowe, obozy KL
+B15;Arolsen Archives;WOJSKO_I_IPN;https://collections.arolsen-archives.org;Europa / II WS;PRZEGLADARKA_RECZNIE;Brak;Darmowe;WYSOKI;Karty wiezniow, robotnikow przymusowych i dipisow (DP)
+B16;Wojskowe Biuro Historyczne (WBH / CAW);WOJSKO_I_IPN;https://wbh.wp.mil.pl;Cala Polska;PRZEGLADARKA_I_WNIOSEK;Brak;Darmowe;WYSOKI;Karty personalne oficerow i zolnierzy WP, Krzyze Niepodleglosci
+B17;Federacja Bibliotek Cyfrowych (FBC);PRASA_I_HISTORIA;https://fbc.pionier.net.pl;Cala Polska;PRZEGLADARKA_RECZNIE;Brak;Darmowe;WYSOKI;Prasa XIX-XX w., obwieszczenia sadowe, dzienniki urzedowe
+B18;Polona (Biblioteka Narodowa);PRASA_I_HISTORIA;https://polona.pl;Cala Polska;PRZEGLADARKA_RECZNIE;Brak;Darmowe;WYSOKI;Stare gazety, ksiegi adresowe, mapy, druki ulotne
+B19;Regionalne Biblioteki Cyfrowe (MBC/LBC/WBC/JBC);PRASA_I_HISTORIA;https://fbc.pionier.net.pl;Regiony Polski;PRZEGLADARKA_RECZNIE;Brak;Darmowe;WYSOKI;Prasa regionalna, kalendarze, kroniki i zdigitalizowane ksiegi
+B20;ANNO (Austriacka Biblioteka Narodowa);PRASA_I_HISTORIA;https://anno.onb.ac.at;Galicja / Zabory / I WS;PRZEGLADARKA_RECZNIE;Brak;Darmowe;SREDNI;Prasa galicyjska i Verlustlisten (listy strat c.k. armii z I WS)
+B21;Slownik Geograficzny Krolestwa Polskiego;KONTEKST_HISTORYCZNY;http://dir.icm.edu.pl/Slownik_geograficzny;I i II RP (XIX w.);PRZEGLADARKA_RECZNIE;Brak;Darmowe;WYSOKI;Opisy wsi, dworow, mlynow, parafii i liczby ludnosci ok. 1880 r.
+B22;Ksiega Adresowa Polski 1929;KONTEKST_HISTORYCZNY;https://polona.pl;II RP;PRZEGLADARKA_RECZNIE;Brak;Darmowe;SREDNI;Wykazy rzemieslnikow, mlynarzy, kupcow i wlascicieli ziemskich
+B23;Mapy historyczne (Mapster / Arcanum / WIG);KONTEKST_HISTORYCZNY;http://igrek.amzp.pl;Polska / Galicja / Zabory;PRZEGLADARKA_RECZNIE;Brak;Darmowe;SREDNI;Mapy WIG 1:25k, mapy katastralne (lokalizacja gospodarstw i mlynow)
+B24;Ellis Island / Manifesty emigracyjne;EMIGRACJA;https://heritage.statueofliberty.org;USA / Emigracja;PRZEGLADARKA_RECZNIE;Brak;Darmowe;SREDNI;Manifesty okretowe XIX-XX w. (podaja wies i bliskiego w kraju)
+B25;MyHeritage;DRZEWA_PRYWATNE_P0;https://www.myheritage.pl;Swiat;PRZEGLADARKA_RECZNIE;Brak;Platne/Freemium;SREDNI;WYLACZNIE jako tropy P0 - nigdy nie wpisywac bez skanu aktu
+B26;Geni;DRZEWA_PRYWATNE_P0;https://www.geni.com;Swiat;PRZEGLADARKA_RECZNIE;Brak;Darmowe/Platne;SREDNI;WYLACZNIE jako tropy P0 - wymaga weryfikacji skanem
+B27;Ancestry;DRZEWA_PRYWATNE_P0;https://www.ancestry.com;Swiat / USA / UK;PRZEGLADARKA_RECZNIE;Brak;Platne;SREDNI;Pomocne dla emigracji do USA/UK i spisow powszechnych
+B28;Bazy NDAP (PRADZIAD / ELA);URZEDY_I_ARCHIWA;https://www.archiwa.gov.pl/szukaj/bazy-danych;Cala Polska;PRZEGLADARKA_RECZNIE;Brak;Darmowe;SREDNI;Spis zachowanych ksiag metrykalnych (PRADZIAD) i ewidencji ludnosci (ELA)
+B29;USC (gov.pl / Profil Zaufany);URZEDY_I_ARCHIWA;https://www.gov.pl;Cala Polska;WNIOSEK_EPUAP;Brak;33 zl (zupelny);WYSOKI;Akty objete karencja (ur. <100 lat, sluby/zgony <80 lat) - zamawiaj odpis zupelny
+B30;Archiwa Panstwowe i Diecezjalne (kwerendy);URZEDY_I_ARCHIWA;https://www.archiwa.gov.pl;Cala Polska;WNIOSEK_EMAIL_EPUAP;Brak;2-4 zl/skan;WYSOKI;Akta notarialne, hipoteczne, ksiegi ludnosci stalej, niezeskanowane metryki
+B31;Zrodla Cyfrowe (zrodlacyfrowe.pl);PRASA_I_HISTORIA;https://zrodlacyfrowe.pl;Cala Polska / Emigracja;MCP_I_PRZEGLADARKA;MCP zrodla-cyfrowe;Darmowe;WYSOKI;Pelnotekstowe szukanie w transkrypcjach ksiag, ksiegach adresowych i Polonie
+B32;GWAR - Wielka Wojna 1914-1918 (gwar.mil.ru);WOJSKO_I_IPN;https://gwar.mil.ru;Imperium Rosyjskie / Zabor rosyjski;CLI_I_PRZEGLADARKA;00_kontrola/narzedzia_mit/gwar.py;Darmowe;WYSOKI;Karty strat, szpitali, odznaczen i jencow armii carskiej 1914-1918 (gminami i nazwiskami)

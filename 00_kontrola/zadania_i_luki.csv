@@ -1,0 +1,3 @@
+﻿Priorytet;Osoba;Rok_ur;Poziom_obecny;Typ_luki;Sugerowany_krok;Status;Notatka
+WYSOKI;Jan Kowalski;1890;P3;BRAK_RODZICOW;Sprawdz pokrycie parafii (geneteka_coverage) i odszukaj akt urodzenia lub slubu;OTWARTE;Brak potwierdzonych rodzicow w bazie
+WYSOKI;Anna Kowalska;1894;P2;BRAK_RODZICOW;Sprawdz pokrycie parafii (geneteka_coverage) i odszukaj akt urodzenia lub slubu;OTWARTE;Brak potwierdzonych rodzicow w bazie

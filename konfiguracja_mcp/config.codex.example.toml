@@ -1,0 +1,25 @@
+# Przykladowa konfiguracja serwerow MCP dla OpenAI Codex (~/.codex/config.toml)
+# Na macOS/Linux zamien sciezki na: /Users/<TwojaNazwa>/Genealogia_MCP/venv/bin/...
+# Podmien twoj_email@domena.pl na swoj prawdziwy adres e-mail (User-Agent dla archiwow).
+
+[mcp_servers.zrodla_cyfrowe]
+url = "https://zrodlacyfrowe.pl/mcp"
+
+[mcp_servers.polish_archives]
+command = "C:\\Genealogia_MCP\\venv\\Scripts\\polish-archives-mcp.exe"
+args = []
+[mcp_servers.polish_archives.env]
+POLISH_ARCHIVES_DOWNLOAD_DIR = "C:\\Genealogia_MCP\\swa_pobrane"
+POLISH_ARCHIVES_CACHE_DIR = "C:\\Genealogia_MCP\\cache_polish_archives"
+POLISH_ARCHIVES_CONTACT = "twoj_email@domena.pl"
+
+[mcp_servers.familysearch]
+command = "C:\\Genealogia_MCP\\venv\\Scripts\\familysearch-mcp.exe"
+args = []
+
+[mcp_servers.genealogy]
+command = "C:\\Genealogia_MCP\\venv\\Scripts\\genealogy-mcp.exe"
+args = []
+[mcp_servers.genealogy.env]
+GENEALOGY_MCP_HOME = "C:\\Genealogia_MCP\\projekty"
+GENEALOGY_MCP_SITE_BUILD = "0"
